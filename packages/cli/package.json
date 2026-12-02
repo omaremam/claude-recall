@@ -12,7 +12,8 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@recall/core": "workspace:*"
+    "@recall/core": "workspace:*",
+    "@recall/mcp": "workspace:*"
   },
   "devDependencies": {
     "@types/bun": "latest",

@@ -11,7 +11,9 @@ You are closing the session. Your job is to extract durable knowledge from this 
 
 ### Step 1: Scan the conversation
 
-Before proposing anything, scan the full conversation. Only surface items that meet ALL of these criteria:
+Before proposing anything, scan the full conversation. If the context says the conversation
+was compacted and gives a pre-compaction transcript path, read that file too (JSONL; look at
+the user and assistant messages) and check the summary's "Recall wrap candidates" section. Only surface items that meet ALL of these criteria:
 
 - **Non-obvious** — not derivable by reading the codebase
 - **Cross-session relevant** — useful in a future session, not just today
@@ -48,14 +50,17 @@ Call `recall_add_pending` for each candidate. Each call must include:
 - `narrative` — the WHY in 1-2 sentences. If you cannot write a clear narrative, skip the item.
 - `domain` — array from: backend, frontend, mobile, infrastructure, database, api, product, business, ui-ux, security, performance, testing, documentation, architecture
 - `files` — file paths touched that are relevant to this memory
-- `repo` — git repo name, detected from `git remote get-url origin`
-- `git_branch` — current branch, detected from `git branch --show-current`
+- `repo` / `git_branch` — optional; if omitted, Recall detects them from the working directory (remote name, else the repo folder name)
 - `facts` — optional bullet points for supporting detail
 - `tags` — optional user-defined labels
 
 ---
 
 ### Step 3: Present the review queue
+
+`recall_add_pending` reports possible duplicates (`↳ possible duplicate of memory <id>`).
+For those items, show a `Similar:` line and add the `u` option (update the existing memory
+instead of saving a new one).
 
 After staging all candidates, present the queue in this exact format:
 
@@ -72,9 +77,10 @@ Memory Review — {n} candidates
     Domain: backend
     Files: src/models/order.py
     Narrative: The why in one sentence.
-    → a · e · d
+    Similar: #k3J9x "Existing memory title" (80% overlap)
+    → a · e · d · u (update #k3J9x instead)
 ──────────────────────────────────────────────────────────
-Reply format: "1a 2d 3e title: new title | narrative: updated"
+Reply format: "1a 2d 2u 3e title: new title | narrative: updated"
 Or: "all" to approve everything
 ```
 
@@ -89,6 +95,7 @@ Parse each token in the reply:
 - `all` → call `recall_approve(id)` for every staged candidate
 - `{n}a` → call `recall_approve(id)` for item n
 - `{n}d` → call `recall_decline(id)` for item n
+- `{n}u` → call `recall_approve(id, update_id: <similar memory id>)` to fold it into the existing memory
 - `{n}e title: X | narrative: Y` → call `recall_approve(id, { title: X, narrative: Y })` with the user's edits applied
 
 Process all items in a single pass. For any item not mentioned, do not approve or decline — ask the user.
@@ -111,5 +118,5 @@ Declined {n}
 - **Zero writes before user response.** Stage candidates, present the queue, then wait. Never call `recall_approve` before the user replies.
 - **No memory without a "why".** If you cannot write a clear narrative explaining the reason behind a decision or discovery, skip the item entirely.
 - **One fact per memory.** Do not bundle multiple decisions into one entry. If two things happened for different reasons, they are two memories.
-- **Specific titles.** Titles must be searchable. A vague title like "fixed routing issue" will fail future retrieval. Prefer "React Router v6 requires element prop, not component."
+- **Specific titles.** At session start Claude often sees only the title (index mode), so the title alone must say what the memory is about and when it applies. Titles must be searchable. A vague title like "fixed routing issue" will fail future retrieval. Prefer "React Router v6 requires element prop, not component."
 - **Never write to MEMORY.md.** The `recall_add_pending` and `recall_approve` MCP tools are the only write targets.

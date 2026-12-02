@@ -1,0 +1,8 @@
+{
+  "name": "recall",
+  "version": "0.2.0",
+  "description": "Human-in-the-loop session memory: Claude proposes memories at wrap time, you approve each one.",
+  "author": { "name": "Omar Emam", "url": "https://github.com/omaremam" },
+  "homepage": "https://github.com/omaremam/claude-recall",
+  "license": "MIT"
+}

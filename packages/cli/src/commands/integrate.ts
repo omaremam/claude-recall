@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'fs'
+import { existsSync, readFileSync, writeFileSync, mkdirSync, copyFileSync } from 'fs'
 import { join, dirname, resolve } from 'path'
 import { homedir } from 'os'
 import { fileURLToPath } from 'url'
@@ -73,32 +73,39 @@ export async function integrate(): Promise<void> {
     {},
   )
 
-  // Merge MCP servers
-  if (mcpConfig.mcpServers) {
-    settings.mcpServers = {
-      ...(settings.mcpServers ?? {}),
-      ...mcpConfig.mcpServers,
+  // Claude Code does not read MCP servers from settings.json; register via its CLI.
+  // Point at this checkout with bun so `recall` doesn't need to be on PATH.
+  const cliEntry = resolve(integrationsDir, '..', '..', 'packages', 'cli', 'src', 'index.ts')
+  void mcpConfig
+  const add = Bun.spawnSync(['claude', 'mcp', 'add', '--scope', 'user', 'recall', '--', 'bun', cliEntry, 'mcp'])
+  const mcpOk = add.exitCode === 0 || add.stderr.toString().includes('already exists')
+  if (!mcpOk) {
+    console.warn(`Could not register MCP server automatically. Run:\n  claude mcp add --scope user recall -- bun ${cliEntry} mcp`)
+  }
+
+  // Hook command also via bun + absolute path, for the same reason.
+  for (const matchers of Object.values(hooksConfig.hooks ?? {})) {
+    for (const m of matchers) for (const h of m.hooks) {
+      h.command = h.command.replace(/^recall /, `bun ${cliEntry} `)
     }
   }
+
+  // Install the session-wrap skill.
+  const skillDst = join(homedir(), '.claude', 'skills', 'session-wrap')
+  mkdirSync(skillDst, { recursive: true })
+  copyFileSync(join(integrationsDir, 'skills', 'session-wrap', 'SKILL.md'), join(skillDst, 'SKILL.md'))
 
   // Merge hooks — append new hooks, don't duplicate
   if (hooksConfig.hooks) {
     settings.hooks = settings.hooks ?? {}
 
     for (const [eventName, matchers] of Object.entries(hooksConfig.hooks)) {
-      const existing = settings.hooks[eventName] ?? []
-
-      for (const matcher of matchers) {
-        // Check if this exact command is already present
-        const alreadyPresent = existing.some((m) =>
-          m.hooks.some((h) =>
-            matcher.hooks.some((nh) => nh.command === h.command),
-          ),
-        )
-        if (!alreadyPresent) {
-          existing.push(matcher)
-        }
-      }
+      // Replace any earlier Recall hook entries (so re-running integrate updates matchers).
+      const isRecall = (cmd: string) => / hook (session-start|pre-compact)$/.test(cmd)
+      const existing = (settings.hooks[eventName] ?? []).filter(
+        (m) => !m.hooks.some((h) => isRecall(h.command)),
+      )
+      existing.push(...matchers)
 
       settings.hooks[eventName] = existing
     }
@@ -106,6 +113,8 @@ export async function integrate(): Promise<void> {
 
   writeFileSync(settingsPath, JSON.stringify(settings, null, 2), 'utf-8')
   console.log('Recall integrated into Claude Code settings.')
-  console.log(`  MCP server: recall`)
-  console.log(`  Hook: SessionStart -> recall hook session-start`)
+  console.log(`  MCP server: recall ${mcpOk ? '(registered)' : '(manual step needed, see above)'}`)
+  console.log(`  Hooks: SessionStart + PreCompact -> bun ${cliEntry} hook ...`)
+  console.log(`  Skill: ${skillDst}/SKILL.md`)
+  console.log('Restart Claude Code to pick these up.')
 }

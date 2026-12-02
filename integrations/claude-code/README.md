@@ -7,14 +7,44 @@ This guide covers everything needed to connect Claude Code to Recall and make th
 ## Prerequisites
 
 - **Bun** installed (`curl -fsSL https://bun.sh/install | bash`)
-- **Recall worker running** (`recall start` or `bun run dev` inside the repo)
 - **Claude Code** installed
 
-The worker must be running at `http://localhost:37800` before starting a Claude Code session. Claude cannot retrieve or save memories without it.
+The worker (`recall start`) is only needed for the dashboard. Claude's tools and hooks read the database directly.
 
 ---
 
-## Setup
+## Install as a plugin (recommended)
+
+Requires [Bun](https://bun.sh) on your `PATH`. In Claude Code:
+
+```
+/plugin install recall --marketplace omaremam/claude-recall
+```
+
+(On older Claude Code: `/plugin marketplace add omaremam/claude-recall`, then `/plugin install recall@claude-recall`.)
+
+This installs the MCP server, the SessionStart/PreCompact hooks and the session-wrap skill in one step,
+and `/plugin uninstall recall` removes them. No worker needs to be running: the tools and hooks open
+`~/.recall/data/recall.db` directly. Run `recall start` only when you want the dashboard.
+
+The plugin runs a prebuilt bundle (`dist/recall.js`). After changing code, rebuild it with
+`bun run build:plugin` from the repo root.
+
+## Startup context: index mode (default)
+
+At session start Recall injects a one-line index of the repo's memories (about 22 tokens each,
+default 50), not full memories (about 100 tokens each). Claude fetches the full text with `recall_get`
+(it accepts the short 8-character IDs) when a title touches the task. Configure it in
+`~/.recall/config.json` or with env vars:
+
+| Setting | Env var | Values | Default |
+|---|---|---|---|
+| `startupMode` | `RECALL_STARTUP_MODE` | `index`, `full`, `off` | `index` |
+| `startupLimit` | `RECALL_STARTUP_LIMIT` | number | 50 (index) / 8 (full) |
+
+Measured with realistic titles: index 50 ≈ 1,200 tokens, index 100 ≈ 2,250, full 8 ≈ 820.
+
+## Manual setup
 
 Three things need to be configured in Claude Code: the MCP server, the session-start hook, and the session-wrap skill.
 

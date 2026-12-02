@@ -1,53 +1,31 @@
 import { z } from 'zod'
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
-import { formatMemory, workerFetch } from '../types.js'
-import type { Memory } from '../types.js'
+import { searchMemories, detectScope } from '@recall/core'
+import { formatMemory } from '../types.js'
+import { getDb, guarded, text } from '../store.js'
 
-interface MemoryListResponse {
-  items: Memory[]
-  total: number
-}
-
-export function registerContextTools(server: McpServer, workerUrl: string): void {
+export function registerContextTools(server: McpServer): void {
   server.tool(
     'recall_context',
-    'Get recent memories and last session context for session start injection. Call this at the beginning of each session.',
+    'Get recent memories for the current repo (defaults to the repo/branch of the working directory). Memories from the current branch come first, then the rest of the repo.',
     {
       project: z.string().optional().describe('Filter by project'),
-      repo: z.string().optional().describe('Filter by repository'),
-      branch: z.string().optional().describe('Filter by git branch'),
-      limit: z.number().int().positive().optional().describe('Number of recent memories to fetch (default 10)'),
+      repo: z.string().optional().describe('Repository (default: detected from the working directory)'),
+      branch: z.string().optional().describe('Branch to prioritise (default: current branch)'),
+      limit: z.number().int().positive().optional().describe('Number of memories (default 10)'),
     },
-    async ({ project, repo, branch, limit }) => {
-      // 1. Fetch recent memories
-      const memoriesUrl = new URL(`${workerUrl}/api/memories`)
-      if (repo) memoriesUrl.searchParams.set('repo', repo)
-      if (branch) memoriesUrl.searchParams.set('branch', branch)
-      if (project) memoriesUrl.searchParams.set('project', project)
-      memoriesUrl.searchParams.set('limit', String(limit ?? 10))
-
-      const [memoriesResult] = await Promise.all([
-        workerFetch(memoriesUrl.toString()),
-      ])
-
-      const parts: string[] = []
-
-      // Recent memories section
-      parts.push('## Recent Memories')
-      if (!memoriesResult.ok) {
-        parts.push(`*(Error fetching memories: ${memoriesResult.error})*`)
-      } else {
-        const body = memoriesResult.data as MemoryListResponse
-        if (!body.items || body.items.length === 0) {
-          parts.push('*No memories yet.*')
-        } else {
-          parts.push(body.items.map(formatMemory).join('\n\n---\n\n'))
-        }
-      }
-
-      return {
-        content: [{ type: 'text', text: parts.join('\n') }],
-      }
-    },
+    ({ project, repo, branch, limit }) => guarded(async () => {
+      const scope = detectScope()
+      const r = repo ?? scope.repo
+      const b = branch ?? scope.branch
+      const n = limit ?? 10
+      const db = await getDb()
+      const onBranch = b ? (await searchMemories(db, { repo: r, branch: b, project, limit: n })).items : []
+      const rest = (await searchMemories(db, { repo: r, project, limit: n })).items
+        .filter((m) => !onBranch.some((o) => o.id === m.id))
+      const items = [...onBranch, ...rest].slice(0, n)
+      const header = `## Recent Memories (repo: ${r}${b ? `, branch: ${b}` : ''})`
+      return text(items.length ? `${header}\n${items.map(formatMemory).join('\n\n---\n\n')}` : `${header}\n*No memories yet.*`)
+    }),
   )
 }

@@ -49,3 +49,6 @@ coverage/
 
 # Turbo (if added later)
 .turbo/
+
+# Prebuilt plugin bundle (plugins are copied without node_modules)
+!integrations/claude-code/dist/

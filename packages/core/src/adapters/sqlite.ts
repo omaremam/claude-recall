@@ -28,6 +28,8 @@ export function createSQLiteAdapter(config: RecallConfig, dbPath?: string): SQLi
 
   raw.exec('PRAGMA journal_mode = WAL')
   raw.exec('PRAGMA foreign_keys = ON')
+  // MCP server, hook, CLI and dashboard worker may all open the file at once.
+  raw.exec('PRAGMA busy_timeout = 5000')
 
   const db = drizzle(raw, { schema })
 

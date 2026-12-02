@@ -1,0 +1,10 @@
+#!/bin/sh
+# Launcher for the Recall plugin. Finds bun even when it isn't on the PATH
+# Claude Code was started with (e.g. a terminal opened before installing bun).
+for b in "$BUN_INSTALL/bin/bun" "$HOME/.bun/bin/bun" "$(command -v bun 2>/dev/null)" /opt/homebrew/bin/bun /usr/local/bin/bun; do
+  if [ -n "$b" ] && [ -x "$b" ]; then
+    exec "$b" "$(dirname "$0")/../dist/recall.js" "$@"
+  fi
+done
+echo "recall: bun not found. Install it with: curl -fsSL https://bun.sh/install | bash" >&2
+exit 127

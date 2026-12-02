@@ -4,6 +4,7 @@ import {
   insertPending,
   updatePendingStatus,
   batchProcessPending,
+  approvePendingAsUpdate,
   isSQLiteDB,
   type AnyDB,
 } from '@recall/core'
@@ -60,9 +61,9 @@ export function reviewRouter(db: AnyDB) {
   app.patch('/:id', async (c) => {
     const id = c.req.param('id')
 
-    let body: { status: 'approved' | 'declined'; edits?: Partial<NewPendingReview> }
+    let body: { status: 'approved' | 'declined'; edits?: Partial<NewPendingReview>; update_id?: string }
     try {
-      body = await c.req.json<{ status: 'approved' | 'declined'; edits?: Partial<NewPendingReview> }>()
+      body = await c.req.json<typeof body>()
     } catch {
       return validationError(c, 'Invalid JSON body')
     }
@@ -72,6 +73,10 @@ export function reviewRouter(db: AnyDB) {
     }
 
     try {
+      if (body.status === 'approved' && body.update_id) {
+        // Fold into an existing memory instead of creating a duplicate
+        return c.json(await approvePendingAsUpdate(sqliteDb, id, body.update_id, body.edits))
+      }
       if (body.status === 'approved') {
         // Use batchProcessPending so the memory is actually written to the memories table
         const result = await batchProcessPending(

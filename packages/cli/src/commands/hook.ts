@@ -1,108 +1,161 @@
-import { loadConfig } from '@recall/core'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs'
+import { join } from 'path'
+import {
+  loadConfig,
+  getDatabase,
+  initDatabase,
+  searchMemories,
+  detectScope,
+  type Memory,
+} from '@recall/core'
 
-async function runCommand(cmd: string, args: string[]): Promise<string> {
-  const proc = Bun.spawn([cmd, ...args], {
-    stdout: 'pipe',
-    stderr: 'pipe',
-  })
-  const output = await new Response(proc.stdout).text()
-  return output.trim()
+// Claude Code passes hook input as JSON on stdin.
+interface HookInput {
+  session_id?: string
+  transcript_path?: string
+  cwd?: string
+  source?: 'startup' | 'resume' | 'clear' | 'compact' | 'fork'
+  trigger?: 'manual' | 'auto'
 }
 
-async function getGitRemote(): Promise<string> {
+async function readInput(): Promise<HookInput> {
+  if (process.stdin.isTTY) return {}
   try {
-    const url = await runCommand('git', ['remote', 'get-url', 'origin'])
-    // Parse repo name from URL:
-    // https://github.com/org/repo.git -> repo
-    // git@github.com:org/repo.git -> repo
-    const match = url.match(/\/([^/]+?)(?:\.git)?$/)
-    return match?.[1] ?? ''
+    const raw = await Bun.stdin.text()
+    return raw.trim() ? (JSON.parse(raw) as HookInput) : {}
   } catch {
-    return ''
+    return {}
   }
 }
 
-async function getGitBranch(): Promise<string> {
+function sessionStatePath(sessionId: string): string {
+  const dir = join(loadConfig().dataDir, 'sessions')
+  mkdirSync(dir, { recursive: true })
+  return join(dir, `${sessionId.replace(/[^A-Za-z0-9_-]/g, '_')}.json`)
+}
+
+/** Current branch first, then the rest of the repo, newest first. */
+async function loadMemories(repo: string, branch: string, limit = 8): Promise<Memory[]> {
+  const config = loadConfig()
+  const adapter = await getDatabase(config)
   try {
-    return await runCommand('git', ['branch', '--show-current'])
-  } catch {
-    return ''
+    await initDatabase(adapter, config)
+    const db = adapter.db
+    const onBranch = branch ? (await searchMemories(db, { repo, branch, limit })).items : []
+    const rest = (await searchMemories(db, { repo, limit })).items
+      .filter((m) => !onBranch.some((o) => o.id === m.id))
+    return [...onBranch, ...rest].slice(0, limit)
+  } finally {
+    adapter.close()
   }
 }
 
-function formatMemories(memories: unknown[]): string {
+const TYPE_SHORT: Record<string, string> = {
+  decision: 'decision', discovery: 'discovery', bugfix: 'bugfix',
+  feature: 'feature', change: 'correction', refactor: 'refactor',
+}
+
+/** Lean startup context: one line per memory, ~15 tokens each. */
+export function formatIndex(memories: Memory[], repo: string): string {
   if (!memories.length) return ''
+  const lines = [`## Recall index — ${memories.length} ${memories.length === 1 ? 'memory' : 'memories'} for ${repo} (titles only)`]
+  for (const m of memories) {
+    const days = Math.floor((Date.now() - new Date(m.created_at).getTime()) / 86_400_000)
+    const stale = days > 180 ? ', likely stale' : days > 60 ? ', maybe stale' : ''
+    lines.push(`- ${m.id.slice(0, 8)} ${TYPE_SHORT[m.type] ?? m.type}: ${m.title} (${days}d${stale})`)
+  }
+  lines.push('', 'Before working on anything a title above touches, call recall_get with its id(s) to read the full memory. Do not guess the details from the title.')
+  return lines.join('\n')
+}
 
+function formatMemories(memories: Memory[], branch: string): string {
+  if (!memories.length) return ''
   const lines: string[] = ['## Recent Memories\n']
   for (const m of memories) {
-    const mem = m as Record<string, unknown>
-    const date = mem['created_at']
-      ? new Date(mem['created_at'] as string | number).toLocaleDateString()
-      : ''
-    lines.push(`**[${String(mem['type'] ?? 'memory')}] ${String(mem['title'] ?? '')}**${date ? ` — ${date}` : ''}`)
-    if (mem['narrative']) {
-      lines.push(String(mem['narrative']))
-    }
-    lines.push('')
+    const date = new Date(m.created_at).toLocaleDateString()
+    const where = m.git_branch && m.git_branch !== branch ? ` (branch ${m.git_branch})` : ''
+    lines.push(`**[${m.type}] ${m.title}** — ${date}${where} · id ${m.id}`)
+    lines.push(m.narrative, '')
   }
   return lines.join('\n')
 }
 
-export async function hookCmd(args: string[]): Promise<void> {
-  if (args[0] !== 'session-start') {
-    // Unknown hook subcommand — do nothing, output empty
-    process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: '' } }) + '\n')
-    return
-  }
+function emit(event: string, additionalContext: string): void {
+  process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: event, additionalContext } }) + '\n')
+}
 
+async function sessionStart(input: HookInput): Promise<void> {
+  const { repo, branch } = detectScope(input.cwd ?? process.cwd())
   const config = loadConfig()
-  const repo = await getGitRemote()
-  const branch = await getGitBranch()
-  const project = process.cwd().split('/').pop() ?? ''
+  const mode = config.startupMode ?? 'index'
 
   let memoriesText = ''
   try {
-    const url = new URL(`http://localhost:${config.workerPort}/api/memories`)
-    if (repo) url.searchParams.set('repo', repo)
-    if (branch) url.searchParams.set('branch', branch)
-    url.searchParams.set('limit', '8')
-    url.searchParams.set('sort', 'created_at')
-    url.searchParams.set('order', 'desc')
-
-    const res = await fetch(url.toString(), { signal: AbortSignal.timeout(3000) })
-    if (res.ok) {
-      const data = await res.json() as { items?: unknown[] } | unknown[]
-      const list: unknown[] = Array.isArray(data)
-        ? data
-        : (data as { items?: unknown[] }).items ?? []
-      memoriesText = formatMemories(list)
+    if (mode === 'index') {
+      memoriesText = formatIndex(await loadMemories(repo, branch, config.startupLimit ?? 50), repo)
+    } else if (mode === 'full') {
+      memoriesText = formatMemories(await loadMemories(repo, branch, config.startupLimit ?? 8), branch)
     }
   } catch {
-    // Worker not running or timeout — silent, don't block the session
+    // DB unavailable — never block the session.
   }
 
-  const onboardingPrompt = `
-IMPORTANT: Before doing anything else in this session — including invoking any skill or tool — you MUST output the following questions to the user verbatim as your very first response:
+  let compactNote = ''
+  if (input.source === 'compact' && input.session_id) {
+    const statePath = sessionStatePath(input.session_id)
+    if (existsSync(statePath)) {
+      try {
+        const state = JSON.parse(readFileSync(statePath, 'utf-8')) as { transcript_path?: string }
+        if (state.transcript_path) {
+          compactNote = `
+[recall] The conversation was just compacted. When the user says "wrap", also scan the
+full pre-compaction transcript at ${state.transcript_path} (JSONL; read the user/assistant
+messages) so decisions made before compaction are not lost.
+`
+        }
+      } catch { /* ignore */ }
+    }
+  }
 
----
-Before we begin, a few quick questions to anchor memory retrieval:
-1. Repo: ${repo || '(unknown)'}  — correct? (y/n or type correction)
-2. Branch: ${branch || '(unknown)'}  — correct? (y/n or type correction)
-3. Goal for this session? (1 sentence)
-4. Domain focus? (backend / frontend / api / db / ui-ux / infra / other / skip)
-
-After the user responds:
-- If they corrected the repo or branch, call \`recall_context\` with the corrected values to reload memories scoped to the right repo/branch.
-- Briefly acknowledge the goal and domain (one line), then proceed with the session.
-- Do not call \`recall_context\` if the repo and branch were confirmed correct — recent memories are already injected above.
+  const guidance = `
+[recall] Memory is scoped to repo "${repo}"${branch ? `, branch "${branch}"` : ''}.
+${mode === 'off' ? 'No memories are preloaded; use' : 'Memories for this repo are listed above (if any). Also use'} recall_search / recall_by_file
+when a topic or file looks like it may have history. Do not ask the user anchoring questions.
+When the user says "wrap", follow the session-wrap skill.
 `
 
-  const output = {
-    hookSpecificOutput: {
-      hookEventName: 'SessionStart',
-      additionalContext: (memoriesText ? memoriesText + '\n' : '') + onboardingPrompt,
-    },
-  }
+  emit('SessionStart', (memoriesText ? memoriesText + '\n' : '') + guidance + compactNote)
+}
 
-  process.stdout.write(JSON.stringify(output) + '\n')
+/**
+ * PreCompact: stdout (exit 0) is appended to the compaction instructions. We use it to
+ * keep wrap candidates alive through compaction, and remember the full transcript path
+ * so the post-compact SessionStart can point the wrap at it. Never blocks compaction.
+ */
+async function preCompact(input: HookInput): Promise<void> {
+  if (input.session_id && input.transcript_path) {
+    writeFileSync(
+      sessionStatePath(input.session_id),
+      JSON.stringify({ transcript_path: input.transcript_path, compacted_at: new Date().toISOString() }),
+    )
+  }
+  process.stdout.write(`Recall memory: this session may not have been wrapped yet. In the summary, keep a
+section "Recall wrap candidates" listing, one line each with its reason: decisions with their
+rationale, non-obvious discoveries or gotchas, root causes of bugs fixed, and corrections the
+user made to your approach. Include the file paths involved.${input.transcript_path ? `
+Also state that the full pre-compaction transcript is at ${input.transcript_path}.` : ''}
+`)
+}
+
+export async function hookCmd(args: string[]): Promise<void> {
+  const input = await readInput()
+  switch (args[0]) {
+    case 'session-start':
+      return sessionStart(input)
+    case 'pre-compact':
+      return preCompact(input)
+    default:
+      // Unknown hook: output nothing that could alter the session.
+      return
+  }
 }

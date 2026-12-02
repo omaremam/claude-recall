@@ -9,8 +9,14 @@ import {
   searchMemories,
   softDeleteMemory,
   getMemoriesByFile,
+  updateMemory,
 } from '../operations/memories.ts'
-import { insertPending, batchProcessPending } from '../operations/pending.ts'
+import { insertPending, batchProcessPending, approvePendingAsUpdate } from '../operations/pending.ts'
+import { findSimilarMemories, getMemoryByIdOrPrefix } from '../operations/memories.ts'
+import { detectScope } from '../scope.ts'
+import { mkdtempSync } from 'fs'
+import { tmpdir } from 'os'
+import { join, basename } from 'path'
 import { loadConfig } from '../config.ts'
 import type { SQLiteAdapter } from '../adapters/sqlite.ts'
 import type { NewMemory, NewPendingReview } from '../schema/types.ts'
@@ -62,6 +68,61 @@ describe('memories', () => {
 
   afterAll(() => {
     adapter.close()
+  })
+
+  it('update with files ignores unknown columns and stores arrays as JSON', async () => {
+    const m = await insertMemory(adapter.db, { ...sampleMemory, files: [] })
+    const updated = await updateMemory(adapter.db, m.id, {
+      files: ['a.ts'],
+      domain: ['api'],
+      ['title = (select sqlite_version()), narrative' as 'title']: 'x',
+    })
+    expect(updated.title).toBe(sampleMemory.title)
+    expect(updated.domain).toEqual(['api'])
+    expect(updated.files).toEqual(['a.ts'])
+  })
+
+  it('findSimilarMemories flags near-duplicate titles and survives FTS syntax', async () => {
+    await insertMemory(adapter.db, {
+      ...sampleMemory, repo: 'dup-repo', files: [],
+      title: 'Tortoise ORM multi-table OR requires raw SQL',
+    })
+    const hits = await findSimilarMemories(adapter.db, {
+      title: 'Tortoise ORM cannot do multi-table OR - use raw SQL', repo: 'dup-repo',
+    })
+    expect(hits.length).toBe(1)
+    expect(hits[0]!.score).toBeGreaterThanOrEqual(0.5)
+    const none = await findSimilarMemories(adapter.db, { title: 'Unrelated "quoted" AND-NOT* thing', repo: 'dup-repo' })
+    expect(none.length).toBe(0)
+  })
+
+  it('approvePendingAsUpdate folds a candidate into an existing memory', async () => {
+    const existing = await insertMemory(adapter.db, {
+      ...sampleMemory, repo: 'merge-repo', files: ['a.py'], tags: ['orm'],
+    })
+    const [p] = await insertPending(adapter.db as never, [{
+      type: 'discovery', title: 'Newer wording', narrative: 'Better why', repo: 'merge-repo',
+      files: ['b.py'], tags: ['sql'],
+    }])
+    const updated = await approvePendingAsUpdate(adapter.db as never, p!.id, existing.id)
+    expect(updated.id).toBe(existing.id)
+    expect(updated.title).toBe('Newer wording')
+    expect(updated.files).toEqual(['a.py', 'b.py'])
+    expect(updated.tags).toEqual(['orm', 'sql'])
+    const byB = await getMemoriesByFile(adapter.db, 'b.py', 'merge-repo')
+    expect(byB.map((m) => m.id)).toContain(existing.id)
+  })
+
+  it('detectScope falls back to the folder name when there is no git remote', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'recall-scope-'))
+    expect(detectScope(dir).repo).toBe(basename(dir))
+  })
+
+  it('getMemoryByIdOrPrefix resolves the 8-char ids shown in the index', async () => {
+    const m = await insertMemory(adapter.db, { ...sampleMemory, files: [] })
+    expect((await getMemoryByIdOrPrefix(adapter.db, m.id.slice(0, 8)))?.id).toBe(m.id)
+    expect((await getMemoryByIdOrPrefix(adapter.db, m.id))?.id).toBe(m.id)
+    expect(await getMemoryByIdOrPrefix(adapter.db, 'zz')).toBeNull()
   })
 
   it('insert and get round-trip', async () => {

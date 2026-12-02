@@ -21,6 +21,8 @@ const commands: Record<string, () => Promise<void>> = {
   import: () => importCmd(args),
   hook: () => hookCmd(args),
   integrate,
+  // Stdio MCP server used by Claude Code (`claude mcp add recall -- recall mcp`).
+  mcp: async () => { await import('@recall/mcp') },
 }
 
 const cmd = commands[command]

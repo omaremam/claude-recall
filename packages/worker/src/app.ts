@@ -16,7 +16,19 @@ export async function createApp() {
 
   const app = new Hono()
 
-  app.use('*', cors())
+  // Only the dashboard may call the API from a browser. A wildcard origin let
+// any web page read memories or plant ones that get injected into sessions.
+  const allowedOrigins = [
+    `http://localhost:${config.dashboardPort}`,
+    `http://127.0.0.1:${config.dashboardPort}`,
+  ]
+  app.use('*', cors({ origin: (origin) => (allowedOrigins.includes(origin) ? origin : null) }))
+  // Non-browser clients (MCP server, hook, CLI) send no Origin header.
+  app.use('*', async (c, next) => {
+    const origin = c.req.header('origin')
+    if (origin && !allowedOrigins.includes(origin)) return c.json({ error: 'Forbidden origin' }, 403)
+    await next()
+  })
   app.use('*', logger())
 
   // Mount routes

@@ -12,7 +12,8 @@
     "build": "bun run --filter '*' build",
     "test": "bun run --filter '*' test",
     "typecheck": "bun run --filter '@recall/*' typecheck",
-    "lint": "bun run --filter '*' lint"
+    "lint": "bun run --filter '*' lint",
+    "build:plugin": "bun build packages/cli/src/index.ts --target bun --outfile integrations/claude-code/dist/recall.js"
   },
   "devDependencies": {
     "bun-types": "^1.3.11",

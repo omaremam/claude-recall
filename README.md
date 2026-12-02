@@ -35,18 +35,20 @@ Recall flips the model: Claude proposes, you decide.
 
 ## Quick Start
 
+Requires [Bun](https://bun.sh). In Claude Code:
+
+```
+/plugin install recall --marketplace omaremam/claude-recall
+```
+
+That's it: tools, hooks and the wrap skill are installed, and memories live in `~/.recall/`.
+
+For the dashboard, or to set it up without the plugin system:
+
 ```bash
-# Install (requires Bun)
-curl -fsSL https://raw.githubusercontent.com/omaremam/claude-recall/main/install.sh | bash
-
-# First-time setup
-recall setup
-
-# Start the worker + MCP server
-recall start
-
-# Add to Claude Code — follow the integration guide
-recall integrate
+git clone https://github.com/omaremam/claude-recall && cd claude-recall && bun install
+bun packages/cli/src/index.ts start       # worker for the dashboard (optional)
+bun packages/cli/src/index.ts integrate   # manual alternative to the plugin
 ```
 
 ---
@@ -54,13 +56,13 @@ recall integrate
 ## How It Works
 
 ### 1. Session Start
-When you open Claude Code, Recall injects your recent memories scoped to the current repo and branch. Claude asks 4 quick questions to anchor the session (goal, domain focus). Takes ~10 seconds.
+When you open Claude Code, Recall injects recent memories for the current repo (current branch first). The repo comes from the `origin` remote, or the folder name if there is none.
 
 ### 2. During the Session
 Nothing is saved automatically. Claude works normally.
 
 ### 3. Wrap
-When you're done, say **"wrap"** or run `/wrap`.
+When you're done, say **"wrap"** or run `/wrap`. If the conversation gets compacted first, a PreCompact hook makes the summary keep the wrap candidates and points the wrap at the full pre-compaction transcript. Candidates that look like an existing memory are flagged, and `u` updates that memory instead of saving a duplicate.
 
 Recall scans the conversation for memorable items and presents a review queue:
 

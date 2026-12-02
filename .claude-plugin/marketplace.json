@@ -1,0 +1,14 @@
+{
+  "name": "claude-recall",
+  "description": "Recall: human-in-the-loop session memory for Claude Code.",
+  "owner": {
+    "name": "Omar Emam"
+  },
+  "plugins": [
+    {
+      "name": "recall",
+      "source": "./integrations/claude-code",
+      "description": "Human-in-the-loop session memory for Claude Code (MCP tools, session hooks, wrap skill). Requires Bun."
+    }
+  ]
+}

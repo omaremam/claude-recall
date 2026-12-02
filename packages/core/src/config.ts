@@ -9,6 +9,10 @@ export interface RecallConfig {
   workerHost?: string
   workerPort: number
   dashboardPort: number
+  /** What the SessionStart hook injects: 'index' = one line per memory (titles), 'full' = whole memories, 'off' = nothing. */
+  startupMode: 'index' | 'full' | 'off'
+  /** Max memories injected at session start. Default: 50 for index, 8 for full. */
+  startupLimit?: number
 }
 
 const DEFAULTS: RecallConfig = {
@@ -16,6 +20,7 @@ const DEFAULTS: RecallConfig = {
   dbAdapter: 'sqlite',
   workerPort: 37800,
   dashboardPort: 3001,
+  startupMode: 'index',
 }
 
 function getConfigPath(dataDir: string): string {
@@ -62,6 +67,13 @@ export function loadConfig(): RecallConfig {
     if (adapter === 'sqlite' || adapter === 'postgres') {
       config.dbAdapter = adapter
     }
+  }
+
+  const mode = process.env['RECALL_STARTUP_MODE']
+  if (mode === 'index' || mode === 'full' || mode === 'off') config.startupMode = mode
+  if (process.env['RECALL_STARTUP_LIMIT']) {
+    const n = parseInt(process.env['RECALL_STARTUP_LIMIT'], 10)
+    if (!isNaN(n) && n > 0) config.startupLimit = n
   }
 
   if (process.env['RECALL_PORT']) {

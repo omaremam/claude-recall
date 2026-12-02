@@ -2,13 +2,16 @@
   "hooks": {
     "SessionStart": [
       {
-        "matcher": "startup|clear|compact",
+        "matcher": "startup|compact",
         "hooks": [
-          {
-            "type": "command",
-            "command": "recall hook session-start",
-            "timeout": 30
-          }
+          { "type": "command", "command": "recall hook session-start", "timeout": 30 }
+        ]
+      }
+    ],
+    "PreCompact": [
+      {
+        "hooks": [
+          { "type": "command", "command": "recall hook pre-compact", "timeout": 10 }
         ]
       }
     ]

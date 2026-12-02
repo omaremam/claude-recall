@@ -4,6 +4,7 @@ import type { SQLiteDB } from '../adapters/sqlite.ts'
 import { pendingReview, memories, memoryFiles } from '../schema/sqlite.ts'
 import type { Memory, NewMemory, NewPendingReview, PendingReview } from '../schema/types.ts'
 import { normaliseMemory, normalisePendingReview } from '../schema/types.ts'
+import { getMemory, updateMemory } from './memories.ts'
 
 // Helper to get the raw bun:sqlite Database from a drizzle SQLiteDB
 import type { Database } from 'bun:sqlite'
@@ -208,4 +209,42 @@ export async function batchProcessPending(
   }
 
   return { saved, declined: declines.length }
+}
+
+// ─── Approve as update of an existing memory ──────────────────────────────────
+
+function union(a: unknown, b: unknown): string[] {
+  const xs = [...(Array.isArray(a) ? a : []), ...(Array.isArray(b) ? b : [])] as string[]
+  return [...new Set(xs)]
+}
+
+/**
+ * Approve a pending candidate by folding it into an existing memory instead of
+ * creating a near-duplicate. Title/narrative/subtitle are replaced by the
+ * candidate's (newer) wording; list fields are unioned.
+ */
+export async function approvePendingAsUpdate(
+  db: SQLiteDB,
+  pendingId: string,
+  memoryId: string,
+  edits?: Partial<NewPendingReview>,
+): Promise<Memory> {
+  const rows = await db.select().from(pendingReview).where(eq(pendingReview.id, pendingId)).limit(1)
+  const pending = rows[0]
+  if (!pending) throw new Error(`Pending review not found: ${pendingId}`)
+  const existing = await getMemory(db, memoryId)
+  if (!existing) throw new Error(`Memory not found: ${memoryId}`)
+
+  const merged = normalisePendingReview({ ...pending, ...edits } as typeof pending)
+  const updated = await updateMemory(db, memoryId, {
+    title: merged.title,
+    narrative: merged.narrative,
+    subtitle: merged.subtitle ?? existing.subtitle,
+    facts: union(existing.facts, merged.facts),
+    domain: union(existing.domain, merged.domain),
+    tags: union(existing.tags, merged.tags),
+    files: union(existing.files, merged.files),
+  })
+  await db.update(pendingReview).set({ status: 'approved' }).where(eq(pendingReview.id, pendingId))
+  return updated
 }

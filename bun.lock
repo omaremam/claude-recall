@@ -17,6 +17,7 @@
       },
       "dependencies": {
         "@recall/core": "workspace:*",
+        "@recall/mcp": "workspace:*",
       },
       "devDependencies": {
         "@types/bun": "latest",

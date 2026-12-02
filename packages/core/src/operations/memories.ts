@@ -101,6 +101,27 @@ export async function getMemory(db: AnyDB, id: string): Promise<Memory | null> {
   return rows[0] ? normaliseMemory(rows[0]) : null
 }
 
+const UPDATABLE_COLUMNS = new Set([
+  'type', 'domain', 'title', 'subtitle', 'narrative', 'facts', 'project', 'repo',
+  'tags', 'git_branch', 'confidence', 'linked_memories', 'session_id',
+])
+
+/** Accepts a full id or a unique prefix (the startup index shows 8-char ids). */
+export async function getMemoryByIdOrPrefix(db: AnyDB, idOrPrefix: string): Promise<Memory | null> {
+  const exact = await getMemory(db, idOrPrefix)
+  if (exact || idOrPrefix.length < 4) return exact
+  const pattern = idOrPrefix.replace(/[\\%_]/g, (c) => '\\' + c) + '%'
+  if (isPostgresDB(db)) {
+    const rows = await (db as PostgresDB).select().from(pgMemories)
+      .where(sql`${pgMemories.id} LIKE ${pattern} ESCAPE '\\'`).limit(2)
+    return rows.length === 1 ? normaliseMemory(rows[0] as Parameters<typeof normaliseMemory>[0]) : null
+  }
+  const rows = getRawClient(db as SQLiteDB)
+    .query<Record<string, unknown>, [string]>(`SELECT * FROM memories WHERE id LIKE ? ESCAPE '\\' LIMIT 2`)
+    .all(pattern)
+  return rows.length === 1 ? normaliseMemory(rows[0] as Parameters<typeof normaliseMemory>[0]) : null
+}
+
 // ─── Update ────────────────────────────────────────────────────────────────────
 
 export async function updateMemory(
@@ -147,15 +168,19 @@ export async function updateMemory(
         const scalarFields = { ...data }
         delete (scalarFields as Partial<NewMemory> & { files?: unknown }).files
         for (const [col, val] of Object.entries(scalarFields)) {
-          if (val !== undefined) {
-            raw.run(`UPDATE memories SET ${col} = ? WHERE id = ?`, [
-              val instanceof Date ? val.getTime() : (val as string | number | null),
-              id,
-            ])
-          }
+          // Column names cannot be bound as parameters, so only known columns
+          // are allowed through. Anything else is ignored (was SQL injection).
+          if (val === undefined || !UPDATABLE_COLUMNS.has(col)) continue
+          const bound = val instanceof Date
+            ? val.getTime()
+            : Array.isArray(val)
+              ? JSON.stringify(val)
+              : (val as string | number | null)
+          raw.run(`UPDATE memories SET ${col} = ? WHERE id = ?`, [bound, id])
         }
-        raw.run(`DELETE FROM memory_files WHERE memory_id = ?`, [id])
         const fileList: string[] = Array.isArray(data.files) ? data.files : []
+        raw.run(`UPDATE memories SET files = ? WHERE id = ?`, [JSON.stringify(fileList), id])
+        raw.run(`DELETE FROM memory_files WHERE memory_id = ?`, [id])
         if (fileList.length > 0) {
           const repoRow = raw.query<{ repo: string | null }, [string]>(
             `SELECT repo FROM memories WHERE id = ?`,
@@ -595,4 +620,64 @@ export async function getRecentMemories(
     .orderBy(desc(sqliteMemories.created_at))
     .limit(limit)
   return rows.map((r) => normaliseMemory(r))
+}
+
+// ─── Similarity (duplicate detection) ─────────────────────────────────────────
+
+const STOPWORDS = new Set([
+  'the', 'and', 'for', 'with', 'from', 'that', 'this', 'into', 'over', 'when', 'use',
+  'uses', 'using', 'not', 'are', 'was', 'its', 'has', 'have', 'than', 'via', 'instead',
+])
+
+export function titleTokens(text: string): string[] {
+  return [...new Set(
+    text.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 2 && !STOPWORDS.has(w)),
+  )]
+}
+
+export interface SimilarMemory {
+  memory: Memory
+  score: number // 0..1 token overlap with the candidate title
+}
+
+/**
+ * Existing memories that look like the same fact as a candidate, best first.
+ * FTS narrows the field, then title-token overlap (overlap coefficient) decides.
+ * SQLite only; returns [] on Postgres.
+ */
+export async function findSimilarMemories(
+  db: AnyDB,
+  candidate: { title: string; narrative?: string | null; repo?: string | null },
+  opts: { limit?: number; minScore?: number } = {},
+): Promise<SimilarMemory[]> {
+  if (isPostgresDB(db)) return []
+  const tokens = titleTokens(candidate.title)
+  if (tokens.length === 0) return []
+
+  const client = getRawClient(db as SQLiteDB)
+  // Quote every token so FTS5 syntax characters in titles can't break the query.
+  const match = tokens.map((t) => `"${t}"`).join(' OR ')
+  const conditions = ['m.deleted_at IS NULL', 'memories_fts MATCH ?']
+  const bindings: (string | number)[] = [match]
+  if (candidate.repo) {
+    conditions.push('m.repo = ?')
+    bindings.push(candidate.repo)
+  }
+  const rows = client
+    .query<Record<string, unknown>, (string | number)[]>(
+      `SELECT m.* FROM memories m INNER JOIN memories_fts fts ON fts.rowid = m.rowid
+       WHERE ${conditions.join(' AND ')} ORDER BY rank LIMIT 20`,
+    )
+    .all(...bindings)
+
+  const minScore = opts.minScore ?? 0.5
+  const scored: SimilarMemory[] = []
+  for (const r of rows) {
+    const memory = normaliseMemory(r as Parameters<typeof normaliseMemory>[0])
+    const other = new Set(titleTokens(memory.title))
+    const shared = tokens.filter((t) => other.has(t)).length
+    const score = shared / Math.min(tokens.length, other.size || 1)
+    if (score >= minScore) scored.push({ memory, score })
+  }
+  return scored.sort((a, b) => b.score - a.score).slice(0, opts.limit ?? 3)
 }
